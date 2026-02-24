@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Baston à l'Épée - Arène Classique</title>
+    <style>
+        body {
+            margin: 0; background-color: #111; color: white;
+            display: flex; flex-direction: column; align-items: center;
+            font-family: sans-serif; overflow: hidden;
+        }
+        #game-wrapper { position: relative; margin-top: 40px; }
+        canvas {
+            background: linear-gradient(to bottom, #1a252c 0%, #3a4a5a 100%);
+            border: 4px solid #fff; border-radius: 8px;
+            box-shadow: 0 0 30px #3498db;
+        }
+        .hud {
+            position: absolute; top: 15px; width: 100%;
+            display: flex; justify-content: space-between; padding: 0 20px; box-sizing: border-box;
+            pointer-events: none;
+        }
+        .hp-bar-bg { width: 35%; height: 25px; background: #333; border: 2px solid #fff; border-radius: 4px; overflow: hidden;}
+        .hp-fill { height: 100%; width: 100%; transition: width 0.1s; }
+        #hp-p1 { background: #f1c40f; transform-origin: left; }
+        #hp-p2 { background: #e74c3c; transform-origin: right; float: right; }
+        .controls { margin-top: 15px; color: #aaa; text-align: center; line-height: 1.5; }
+        .key { background: #444; padding: 3px 8px; border-radius: 4px; color: #fff; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="game-wrapper">
+        <div class="hud">
+            <div class="hp-bar-bg"><div class="hp-fill" id="hp-p1"></div></div>
+            <div style="font-weight: bold; font-size: 1.2em; text-shadow: 2px 2px #000; color: #fff;">VS</div>
+            <div class="hp-bar-bg"><div class="hp-fill" id="hp-p2"></div></div>
+        </div>
+        <canvas id="gameCanvas" width="800" height="500"></canvas>
+    </div>
+
+    <div class="controls">
+        Bouger : <span class="key">←</span> <span class="key">→</span> | Saut / Wall-Jump : <span class="key">↑</span> <br>
+        Coup d'épée : <span class="key">A</span> | Coup de pied : <span class="key">E</span>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // La carte classique et fixe
+        const map = {
+            platforms: [
+                {x: 50, y: 350, w: 200, h: 20},   // Gauche
+                {x: 550, y: 350, w: 200, h: 20},  // Droite
+                {x: 300, y: 250, w: 200, h: 20},  // Centre Haut
+                {x: 350, y: 450, w: 100, h: 20}   // Centre Bas (Sauvetage)
+            ],
+            walls: [
+                {x: 0, y: 0, w: 30, h: 600},      // Mur Gauche
+                {x: 770, y: 0, w: 30, h: 600}     // Mur Droit
+            ]
+        };
+
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        class Fighter {
+            constructor(x, y, color, isPlayer) {
+                this.x = x;
+                this.y = y;
+                this.vx = 0;
+                this.vy = 0;
+                this.color = color;
+                this.isPlayer = isPlayer;
+                this.hp = 100;
+                this.dir = isPlayer ? 1 : -1;
+                
+                this.state = 'idle';
+                this.stateTimer = 0;
+                this.stunTimer = 0; 
+                this.isGrounded = false;
+                this.onWall = 0; 
+            }
+
+            update(opponent) {
+                this.vy += 0.6; 
+                let nextY = this.y + this.vy; 
+
+                this.isGrounded = false;
+                for (let p of map.platforms) {
+                    if (this.vy >= 0 && this.y <= p.y && nextY >= p.y && this.x > p.x - 15 && this.x < p.x + p.w + 15) {
+                        nextY = p.y;
+                        this.vy = 0;
+                        this.isGrounded = true;
+                        break;
+                    }
+                }
+
+                this.y = nextY;
+                this.x += this.vx;
+                this.vx *= 0.85; 
+
+                this.onWall = 0;
+                for (let w of map.walls) {
+                    if (this.x - 15 < w.x + w.w && this.x + 15 > w.x && this.y > w.y && this.y - 60 < w.y + w.h) {
+                        if (this.vx < 0) { this.x = w.x + w.w + 15; this.onWall = -1; this.vx = 0; }
+                        else if (this.vx > 0) { this.x = w.x - 15; this.onWall = 1; this.vx = 0; }
+                    }
+                }
+
+                if (this.y > canvas.height + 100) {
+                    this.takeDamage(100, 0); 
+                }
+
+                if (this.stunTimer > 0) {
+                    this.stunTimer--;
+                    this.state = 'hit';
+                } else {
+                    if (this.stateTimer > 0) {
+                        this.stateTimer--;
+                        if (this.stateTimer === 0) {
+                            this.state = 'idle';
+                        }
+                    }
+
+                    if (this.isPlayer) {
+                        if (this.stateTimer === 0) { 
+                            if (keys['ArrowLeft']) { this.vx -= 1.5; this.dir = -1; this.state = 'walk'; }
+                            else if (keys['ArrowRight']) { this.vx += 1.5; this.dir = 1; this.state = 'walk'; }
+                            else { this.state = 'idle'; }
+
+                            if (keys['ArrowUp']) {
+                                if (this.isGrounded) { 
+                                    this.vy = -12; 
+                                    this.isGrounded = false;
+                                } else if (this.onWall !== 0) {
+                                    this.vy = -10;
+                                    this.vx = this.onWall === -1 ? 12 : -12; 
+                                    this.dir = this.onWall === -1 ? 1 : -1;
+                                }
+                            }
+                            
+                            if (keys['KeyA']) { this.attack('weapon', opponent); }
+                            if (keys['KeyE']) { this.attack('kick', opponent); }
+                        }
+                    } 
+                    else {
+                        let distX = opponent.x - this.x;
+                        let distY = opponent.y - this.y;
+                        this.dir = distX > 0 ? 1 : -1;
+
+                        if (this.stateTimer === 0) {
+                            if (distY < -50 && this.isGrounded && Math.random() < 0.1) {
+                                this.vy = -12;
+                            }
+
+                            if (Math.abs(distX) > 70) {
+                                this.vx += 1 * this.dir;
+                                this.state = 'walk';
+                                if (this.onWall !== 0 && Math.random() < 0.5) {
+                                    this.vy = -10;
+                                    this.vx = this.onWall === -1 ? 10 : -10;
+                                }
+                            } else {
+                                this.state = 'idle';
+                                if (Math.random() < 0.08) {
+                                    this.attack(Math.random() > 0.4 ? 'weapon' : 'kick', opponent);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            attack(type, opponent) {
+                this.state = type;
+                this.stateTimer = 20; 
+                
+                let range = type === 'weapon' ? 100 : 60;
+                let damage = type === 'weapon' ? 15 : 10;
+                let dist = opponent.x - this.x;
+
+                if ((this.dir === 1 && dist > 0 && dist < range) || (this.dir === -1 && dist < 0 && dist > -range)) {
+                    if (Math.abs(this.y - opponent.y) < 60) {
+                        opponent.takeDamage(damage, this.dir);
+                    }
+                }
+            }
+
+            takeDamage(amount, direction) {
+                if (this.hp <= 0) return;
+                this.hp -= amount;
+                this.state = 'hit';
+                this.stunTimer = 25; 
+                this.vx = direction * 12; 
+                this.vy = -6; 
+
+                document.getElementById(this.isPlayer ? 'hp-p1' : 'hp-p2').style.width = Math.max(0, this.hp) + '%';
+
+                if (this.hp <= 0) {
+                    setTimeout(() => {
+                        alert(this.isPlayer ? "Tranché..." : "Tu as dominé l'arène.");
+                        location.reload();
+                    }, 500);
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.scale(this.dir, 1); 
+
+                ctx.strokeStyle = this.color;
+                ctx.lineWidth = 5;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+
+                let time = Date.now() / 100;
+                ctx.beginPath();
+                ctx.arc(0, -65, 12, 0, Math.PI * 2); 
+                
+                let bodyTilt = this.state === 'walk' ? 10 : (this.state === 'weapon' ? 20 : 0);
+                
+                ctx.moveTo(0, -53);
+                ctx.lineTo(bodyTilt, -20); 
+
+                let legL_x = -15, legL_y = 0, legR_x = 15, legR_y = 0;
+                let kneeL_x = -10, kneeL_y = -10, kneeR_x = 10, kneeR_y = -10;
+
+                if (this.state === 'walk' && this.isGrounded) {
+                    legL_x = Math.sin(time) * 20; legR_x = Math.sin(time + Math.PI) * 20;
+                    kneeL_y = Math.cos(time) > 0 ? -15 : -5; kneeR_y = Math.cos(time + Math.PI) > 0 ? -15 : -5;
+                } else if (!this.isGrounded && this.state !== 'kick' && this.state !== 'hit') {
+                    if (this.onWall !== 0) {
+                        legL_x = 10; legL_y = -10; legR_x = 15; legR_y = 5;
+                    } else {
+                        legL_x = -15; legL_y = -10; legR_x = 10; legR_y = -5;
+                    }
+                } else if (this.state === 'kick') {
+                    legR_x = 50; legR_y = -35; kneeR_x = 25; kneeR_y = -20;
+                    legL_x = -10; legL_y = 0;
+                } else if (this.state === 'hit') {
+                    legL_x = -25; legR_x = -15; legL_y = -15; legR_y = -5;
+                }
+
+                ctx.moveTo(bodyTilt, -20); ctx.lineTo(kneeL_x, kneeL_y); ctx.lineTo(legL_x, legL_y);
+                ctx.moveTo(bodyTilt, -20); ctx.lineTo(kneeR_x, kneeR_y); ctx.lineTo(legR_x, legR_y);
+
+                let armL_x = -10, armL_y = -25, elbowL_x = -15, elbowL_y = -35;
+                let armR_x = 15, armR_y = -30, elbowR_x = 10, elbowR_y = -35;
+
+                if (this.state === 'idle' || this.state === 'walk') {
+                    armL_x = 10; armL_y = -40; elbowL_x = 0; elbowL_y = -30;
+                    armR_x = 20; armR_y = -45; elbowR_x = 10; elbowR_y = -35;
+                } else if (this.state === 'weapon') {
+                    armR_x = 40; armR_y = -35; elbowR_x = 20; elbowR_y = -40; 
+                    armL_x = -10; armL_y = -40;
+                } else if (this.state === 'hit') {
+                    armR_x = -30; armR_y = -70; elbowR_x = -15; elbowR_y = -50;
+                    armL_x = -40; armL_y = -55; elbowL_x = -20; elbowL_y = -40;
+                }
+
+                let shoulderX = bodyTilt * 0.5;
+                let shoulderY = -45;
+
+                ctx.moveTo(shoulderX, shoulderY); ctx.lineTo(elbowL_x, elbowL_y); ctx.lineTo(armL_x, armL_y);
+                ctx.moveTo(shoulderX, shoulderY); ctx.lineTo(elbowR_x, elbowR_y); ctx.lineTo(armR_x, armR_y);
+                ctx.stroke();
+
+                // DESSIN DE L'ÉPÉE
+                if (this.state !== 'hit') {
+                    ctx.save();
+                    ctx.translate(armR_x, armR_y);
+                    
+                    let angle = this.state === 'weapon' ? Math.PI / 2 : -Math.PI / 6;
+                    ctx.rotate(angle);
+
+                    ctx.fillStyle = '#6e2c00';
+                    ctx.fillRect(-3, 0, 6, 18);
+                    
+                    ctx.fillStyle = '#f1c40f';
+                    ctx.beginPath();
+                    ctx.arc(0, 18, 4, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.fillStyle = '#f1c40f';
+                    ctx.fillRect(-12, -4, 24, 4);
+
+                    ctx.fillStyle = '#ecf0f1'; 
+                    ctx.strokeStyle = '#7f8c8d'; 
+                    ctx.lineWidth = 1;
+
+                    ctx.beginPath();
+                    ctx.moveTo(-5, -4);
+                    ctx.lineTo(5, -4);
+                    ctx.lineTo(2, -75); 
+                    ctx.lineTo(-2, -75);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.beginPath();
+                    ctx.moveTo(0, -4);
+                    ctx.lineTo(0, -65);
+                    ctx.stroke();
+
+                    if (this.state === 'weapon' && this.stateTimer > 10) {
+                        ctx.beginPath();
+                        ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+                        ctx.lineWidth = 4;
+                        ctx.arc(0, 0, 75, -Math.PI/2, Math.PI/4, false);
+                        ctx.stroke();
+                    }
+
+                    ctx.restore();
+                }
+
+                ctx.restore();
+            }
+        }
+
+        const player1 = new Fighter(100, 200, '#ffffff', true);
+        const player2 = new Fighter(700, 200, '#e74c3c', false);
+
+        function drawMap() {
+            ctx.fillStyle = '#1a1a1a';
+            for (let w of map.walls) {
+                ctx.fillRect(w.x, w.y, w.w, w.h);
+                ctx.strokeStyle = '#34495e';
+                ctx.strokeRect(w.x, w.y, w.w, w.h);
+            }
+            
+            ctx.fillStyle = '#2c3e50';
+            for (let p of map.platforms) {
+                ctx.fillRect(p.x, p.y, p.w, p.h);
+                ctx.strokeStyle = '#3498db';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(p.x, p.y, p.w, p.h);
+            }
+        }
+
+        function gameLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawMap();
+            
+            player1.update(player2);
+            player2.update(player1);
+            
+            player1.draw();
+            player2.draw();
+            
+            requestAnimationFrame(gameLoop);
+        }
+
+        gameLoop();
+    </script>
+</body>
+</html>
