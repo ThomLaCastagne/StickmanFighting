@@ -2,5 +2,3 @@ version: '3.8'
 services:
   app-excuses:
     build: .
-    ports:
-      - "8080:80"
